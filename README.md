@@ -162,7 +162,10 @@ It works on the USA ROM; on any other code a patch reports "skipped" and `bt_reb
   temple into Spiral Mountain next to where Banjo starts.
   - Rebuilt without `--untamper`: the Jiggy never appears.
   - Rebuilt with `--untamper`: the Jiggy is there, Banjo collects it and the Jiggy counter shows 1.
-  - UNTAMPER_POKE
+  - Rebuilt with `--untamper`, with the boot-code word overwritten in RAM right after the save loads, to imitate a
+    different boot environment (in the original game that value turns on the flag that makes Jiggies uncollectable):
+    the Jiggy is still collected and the counter shows 1. The unpatched game wasn't played this way, because the moved
+    Jiggy doesn't appear there at all.
 - An untouched rebuild is still byte-identical, and `--recompress all` still re-extracts identically.
 - Not played through: the checksum freeze, the map setup skip, the EEPROM read and the hidden map ids. The patched
   code for them was checked by disassembly, and the decoded map ids match the decompilation's names for every silo,
