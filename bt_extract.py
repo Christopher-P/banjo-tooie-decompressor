@@ -62,6 +62,8 @@ USA_SHA1 = "af1a89e12b638b8d82cc4c085c8e01d4cba03fb3"
 ASSET_TABLE = 0x5180
 ASSET_END = 0x1A14580
 CTL_START, TBL_START, TBL_END = 0x1A14580, 0x1A46560, 0x1E29B60
+# (the *_TEXT_END values are where the .data stream starts in the original ROM; a rebuilt ROM can
+# differ, so split_core() finds it from the end of the .text stream)
 CORE1_START, CORE1_TEXT_END, CORE1_END = 0x1E29B60, 0x1E3F718, 0x1E42550
 CORE2_START, CORE2_TEXT_END, CORE2_END = 0x1E42550, 0x1E86C76, 0x1E899B0
 OVERLAY_TABLE = 0x1E899B0
@@ -594,6 +596,21 @@ def decompress_core(rom, start, end):
     return inflate_raw(rom[start + 2:end])[:size]
 
 
+def rare_stream_len(rom, start, end):
+    """Length in bytes (2-byte header included) of the Rare zip that starts at `start`."""
+    d = zlib.decompressobj(-15)
+    d.decompress(bytes(rom[start + 2:end]))
+    return end - start - len(d.unused_data)
+
+
+def split_core(rom, start, end):
+    """core1 and core2 are two Rare zips back to back: .text, then .data/.rodata straight after it
+    (the game inflates both from one buffer, so the second starts where the first stream ends).
+    Returns (text, data, ROM offset where the data stream starts)."""
+    mid = start + rare_stream_len(rom, start, end)
+    return decompress_core(rom, start, mid), decompress_core(rom, mid, end), mid
+
+
 def extract_overlays(rom):
     """Decompress, de-obfuscate and relocate (to 0x80800000) every overlay. Yields dicts."""
     table_size = be32(rom, OVERLAY_TABLE)
@@ -907,10 +924,9 @@ def main():
     boot = rom[BOOT_START:BOOT_END]
     open(os.path.join(bind, "boot.bin"), "wb").write(boot)
     segs.append(("boot", os.path.join(bind, "boot.bin"), BOOT_VRAM, BOOT_DATA - BOOT_START, len(boot), []))
-    for nm, s, te, e, vram in (("core1", CORE1_START, CORE1_TEXT_END, CORE1_END, CORE1_VRAM),
-                               ("core2", CORE2_START, CORE2_TEXT_END, CORE2_END, CORE2_VRAM)):
-        text = decompress_core(rom, s, te)
-        data = decompress_core(rom, te, e)
+    for nm, s, e, vram in (("core1", CORE1_START, CORE1_END, CORE1_VRAM),
+                           ("core2", CORE2_START, CORE2_END, CORE2_VRAM)):
+        text, data, _ = split_core(rom, s, e)
         p = os.path.join(bind, nm + ".bin")
         open(p, "wb").write(text + data)
         open(os.path.join(bind, nm + "_text.bin"), "wb").write(text)
