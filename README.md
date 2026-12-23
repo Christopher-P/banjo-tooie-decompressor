@@ -94,8 +94,10 @@ PNG, WAV and MIDI files are one-way conversions and are not read back; the sound
   reproduces Rare's own stream for 92% of the assets), padded to 8 bytes with 0xAA, and setups are XORed with their map
   key again. The asset table offsets are rewritten and the header checksum (CIC-NUS-6105, 0x1000–0x101000) is fixed.
 - Changed overlays are un-relocated, their relocation XOR and header CRC obfuscation is put back, and the overlay table
-  is rewritten; they may grow into the ~110 KB of free space at the end of the ROM. core1 and core2 must still fit their
-  original ROM ranges, and overlay section sizes can't change yet.
+  is rewritten; they may grow into the ~110 KB of free space at the end of the ROM. Overlay section sizes can't change yet.
+- core1 and core2 are each two Rare zips back to back (.text, then .data/.rodata). The game inflates the second from
+  where the first stream ends, so they are written contiguously, and each pair must fit its original ROM range (core1
+  has 1 spare byte, core2 6). If zlib's usual stream is a few bytes too big, other zlib settings are tried.
 - **Space**: the asset area ends where the sound bank starts (0x1A14580), with 12 bytes to spare. When edited assets need
   more, unchanged assets whose zlib stream is smaller than Rare's are recompressed to free up to about 2 KB. Moving
   objects in a setup normally changes its compressed size by a few bytes at most.
@@ -112,10 +114,62 @@ PNG, WAV and MIDI files are one-way conversions and are not read back; the sound
 - One object moved in the title-screen map's setup (`18B_CS_STARTUP_INTRO`, object 83): the title screen shows it
   moved, and the attract demo afterwards is unchanged. The attract demo itself does not read setup files.
 - A Jiggy moved in Mayahem Temple: re-extracting the rebuilt ROM shows the new position and every other setup unchanged.
-  It was not checked in gameplay, since the emulator run has no controller input.
+  (A Jiggy moved to another world was later played in an emulator; see the anti-tamper section.)
 
 Mupen64plus finds a game's settings by its MD5, so a rebuilt ROM needs Banjo-Tooie's line from `mupen64plus.ini`
 (`SaveType=Eeprom 16KB`) copied under its new MD5, or it crashes at boot. Other emulators may need the same.
+
+## Removing the anti-tamper checks (`bt_untamper.py`)
+
+Rare built checks into the game that make it misbehave when its code or boot environment isn't the original. A
+randomizer needs them gone, so `bt_rebuild.py --untamper` patches them out while it rebuilds (the extracted folder is
+left as it was), or `bt_untamper.py ROM extracted` patches the extracted code files in place. `bt_untamper.py --list`
+prints the details below.
+
+```
+python3 bt_rebuild.py path/to/banjo_tooie_us.z64 extracted rebuilt.z64 --untamper
+```
+
+| Check | What it does in the original game | Patch |
+|---|---|---|
+| Collectibles locked to their world | When a map streams in, `gccollectDll` spawns each Jinjo, Jiggy, honeycomb, Glowbo, Cheato page, doubloon and ticket spawner only if core2's collectible table assigns that item to the current world. An item moved to another world never appears. This is the check that stops moving items between maps. | The skip branch (gccollectDll 0x80800AB4) becomes a nop. Collecting the item counts normally; totals follow the item, not the map. |
+| Code checksum | Each frame the main loop checksums one more word of eight core1/core2 ranges (checksum code, overlay loader, player floor code, decompressor, collectibles and Jinjos, inventory) against values at ROM 0x50F0, and hangs in an endless loop on a mismatch. | The loop in `do_crc_check` (core1 0x8001EAF0) becomes a branch past it. |
+| Boot-code check on map setup | A thread compares two words the CIC-6105 boot code leaves in RAM with what it expects. When they differ, `func_8001E204` returns 1 and the map loader and `chbaddieDll` skip setting up the map's object cubes and automatic enemy spawns. | `func_8001E204` returns 0. |
+| Anti-tamper flags | The same two words, read back out of that thread's stack by `gleeprom`/`glreflight`, are turned into game flags 0x648–0x69F and 0x9C5–0x9D4 (recomputed every 1,024 frames). Jiggies, Cheato pages, honeycombs, Glowbos, doors, switches, warp and Mumbo pads, Mumbo, Humba Wumba, eggs, Klungo, Targitzan and others test them; with the wrong words a Jiggy can't be collected and doors stay shut. `gccollectDll` also turns off the collision of every collectible it spawns unless one word's low byte is 0xFE. The stick scale (1/80) is derived from one word too. | The three reads load the expected words as constants, taken from the comparison in the thread's own code. |
+| EEPROM type from another thread's stack | `glgamestore` (saving) and `gldbDll` read a local variable of the controller thread from its stack and expect 2 (16 Kbit EEPROM). | Both reads become 2. |
+| Hidden map ids | Silo (`chsilo`), train station (`chchuffy`), warp pad (`chwarppad`) and Jiggywiggy challenge (`sujiggy`) destination maps are stored as offsets into the first 64 KB of the ROM: the game adds the halfwords there plus 0xA0. | Each table entry is decoded from your ROM and stored as the plain map id; the decoders return their input. These map ids can now be edited directly in the overlay tables. |
+
+Apart from the first row, the patches make the game compute what it computes on an intact cartridge, so an
+unmodified game plays the same. The first row is the one that matters for moving items: without it, a collectible
+placed in another world's map is never spawned. The others matter when code inside the checksummed ranges is edited,
+or when the game runs where the boot code's leftovers differ (other CIC/IPL3, cheat devices, some flash carts and
+emulator setups), which turns off collectibles and other objects.
+
+Not covered yet: maps of a world that has no Jiggies of its own (Cauldron Keep, cutscene maps) don't run the
+collectible spawner at all, so items placed there still won't appear.
+
+Left in place on purpose: the overlays' header-CRC and relocation XOR (storage encoding that `bt_extract.py` removes and
+`bt_rebuild.py` puts back automatically), puzzle piece values in `chjiggygamenew` that are read from the boot area (they
+only change if `boot.bin` is edited), and the save file checksums. The patch file holds no game data: patches are new
+MIPS instructions, the original code is checked by short SHA-1s, and constants and map ids are read from your ROM.
+It works on the USA ROM; on any other code a patch reports "skipped" and `bt_rebuild.py` stops.
+
+### What was tested (mupen64plus 2.5.9, scripted controller input)
+
+- `--untamper` on an untouched extraction: re-extracting the patched ROM gives exactly the patched code, and the boot,
+  title screen and attract demo screenshots at five points match the original ROM's pixel for pixel.
+- Gameplay: a new game played through the intro into Spiral Mountain, with Mayahem Temple's Jiggy 9 moved from the
+  temple into Spiral Mountain next to where Banjo starts.
+  - Rebuilt without `--untamper`: the Jiggy never appears.
+  - Rebuilt with `--untamper`: the Jiggy is there, Banjo collects it and the Jiggy counter shows 1.
+  - Rebuilt with `--untamper`, with the boot-code word overwritten in RAM right after the save loads, to imitate a
+    different boot environment (in the original game that value turns on the flag that makes Jiggies uncollectable):
+    the Jiggy is still collected and the counter shows 1. The unpatched game wasn't played this way, because the moved
+    Jiggy doesn't appear there at all.
+- An untouched rebuild is still byte-identical, and `--recompress all` still re-extracts identically.
+- Not played through: the checksum freeze, the map setup skip, the EEPROM read and the hidden map ids. The patched
+  code for them was checked by disassembly, and the decoded map ids match the decompilation's names for every silo,
+  station, warp pad and Jiggywiggy challenge.
 
 ## Not converted (kept as raw bytes)
 

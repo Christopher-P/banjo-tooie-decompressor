@@ -23,8 +23,10 @@ ROM header and boot code, which come from the base ROM.
 
 Space: the asset area ends where the sound bank starts (0x1A14580) and has 12 spare bytes. When
 edited assets need more room, unchanged assets whose zlib stream is smaller than Rare's are
-compressed again to free some (about 2 KB is available that way). core1 and core2 must fit in
-their original ROM ranges. Overlays may grow into the free space at the end of the ROM (110 KB).
+compressed again to free some (about 2 KB is available that way). core1 and core2 are each
+two zips back to back (.text then .data, which the game inflates from one buffer, so they must stay
+contiguous); each pair must fit its original ROM range, and when zlib's usual stream is a few bytes too
+big, other zlib settings are tried. Overlays may grow into the free space at the end of the ROM (110 KB).
 
 Compression is zlib level 9, memory level 9, which gives back Rare's exact stream for 92% of
 the assets. Stronger encoders such as zopfli are not used: the game crashed in testing when
@@ -50,6 +52,27 @@ def deflate(data):
     """Raw deflate stream. zlib level 9 reproduces most of Rare's original streams exactly."""
     c = zlib.compressobj(9, zlib.DEFLATED, -15, 9)
     return c.compress(bytes(data)) + c.flush()
+
+
+# zlib settings tried, in order, when the default stream is too big for a fixed ROM range (core1, core2):
+# still plain zlib output, just different block splitting.
+FALLBACK_DEFLATE = [(9, 8), (8, 8), (8, 9), (7, 8)]
+
+
+def rarezip_fit(data, limit):
+    """A Rare zip of data no longer than limit bytes if any zlib setting gets there, else the smallest."""
+    best = rarezip(data)
+    if len(best) <= limit:
+        return best
+    size16 = struct.pack(">H", (len(data) + 15) // 16)
+    for level, mem in FALLBACK_DEFLATE:
+        c = zlib.compressobj(level, zlib.DEFLATED, -15, mem)
+        z = size16 + c.compress(bytes(data)) + c.flush()
+        if len(z) < len(best):
+            best = z
+        if len(best) <= limit:
+            break
+    return best
 
 
 def rarezip(data):
@@ -318,16 +341,34 @@ def build_overlay(ov, new_code, idx, rom):
     return bytes(stored_hdr) + z
 
 
-def rebuild_code(rom, base_rom, ext, report, recompress="changed"):
+def rebuild_code(rom, base_rom, ext, report, recompress="changed", untamper=False):
     bind = os.path.join(ext, "code", "bin")
     st = report.setdefault("code", {"changed": [], "missing_files": []})
+    patched = {}
 
     def read(rel):
+        if rel in patched:
+            return patched[rel]
         p = os.path.join(bind, rel)
         if not os.path.exists(p):
             st["missing_files"].append(rel)
             return None
         return open(p, "rb").read()
+
+    if untamper:
+        # patch the code as it is read, so the extracted folder itself stays as it was
+        import bt_untamper
+        files = {}
+        for f in bt_untamper.code_files_needed():
+            rel = bt_untamper.rel_name(f)
+            p = os.path.join(bind, rel)
+            if os.path.exists(p):
+                files[rel] = open(p, "rb").read()
+        patched, rep = bt_untamper.patch_code_dict(base_rom, files, bt_untamper.load_relocs(ext))
+        report["untamper"] = rep
+        bad = [r for r in rep if r["status"].startswith("skipped")]
+        if bad:
+            raise SystemExit("--untamper: " + "; ".join("%s %s" % (r["check"], r["status"]) for r in bad))
 
     boot = read("boot.bin")
     if boot is not None and boot != base_rom[bx.BOOT_START:bx.BOOT_END]:
@@ -336,24 +377,45 @@ def rebuild_code(rom, base_rom, ext, report, recompress="changed"):
         rom[bx.BOOT_START:bx.BOOT_END] = boot
         st["changed"].append("boot")
 
-    for nm, s, te, e in (("core1", bx.CORE1_START, bx.CORE1_TEXT_END, bx.CORE1_END),
-                         ("core2", bx.CORE2_START, bx.CORE2_TEXT_END, bx.CORE2_END)):
-        for part, a, b in (("text", s, te), ("data", te, e)):
+    # core1 and core2: two Rare zips back to back (.text, then .data/.rodata). The game inflates the second
+    # from where the first stream ends, so they must stay contiguous; the pair has to fit the original range.
+    for nm, s, e in (("core1", bx.CORE1_START, bx.CORE1_END), ("core2", bx.CORE2_START, bx.CORE2_END)):
+        old_text, old_data, mid = bx.split_core(base_rom, s, e)
+        stored = {"text": bytes(base_rom[s:mid]),
+                  "data": bytes(base_rom[mid:mid + bx.rare_stream_len(base_rom, mid, e)])}
+        news, changed = {}, []
+        for part, old in (("text", old_text), ("data", old_data)):
             new = read("%s_%s.bin" % (nm, part))
-            if new is None:
-                continue
-            old = bx.decompress_core(base_rom, a, b)
-            if new == old and recompress != "all":
-                continue
-            z = rarezip(new)
-            if len(z) > b - a and new == old:
-                st.setdefault("kept_larger", []).append("%s_%s" % (nm, part))
-                continue
-            if len(z) > b - a:
-                raise SystemExit("%s %s compresses to %d bytes but its ROM range holds %d" % (nm, part, len(z), b - a))
-            rom[a:b] = z + bytes(b - a - len(z))
-            if new != old:
-                st["changed"].append("%s_%s" % (nm, part))
+            news[part] = old if new is None else new
+            if news[part] != old:
+                changed.append("%s_%s" % (nm, part))
+        if not changed and recompress != "all":
+            continue
+        zs = {}
+        for part, old in (("text", old_text), ("data", old_data)):
+            if news[part] == old:
+                zs[part] = stored[part]
+                if recompress == "all":
+                    z = rarezip(old)
+                    if len(z) <= len(stored[part]):
+                        zs[part] = z
+                    else:
+                        st.setdefault("kept_larger", []).append("%s_%s" % (nm, part))
+            else:
+                zs[part] = rarezip(news[part])
+        room = e - s
+        if len(zs["text"]) + len(zs["data"]) > room:
+            # try other zlib settings on the changed parts until the pair fits
+            for part in ("text", "data"):
+                if news[part] != (old_text, old_data)[part == "data"]:
+                    other = len(zs["data" if part == "text" else "text"])
+                    zs[part] = rarezip_fit(news[part], room - other)
+        blob = zs["text"] + zs["data"]
+        if len(blob) > room:
+            raise SystemExit("%s compresses to %d bytes but its ROM range holds %d" % (nm, len(blob), room))
+        rom[s:e] = blob + bytes(room - len(blob))
+        st["changed"].extend(changed)
+        st.setdefault("core_bytes_spare", {})[nm] = room - len(blob)
 
     # overlays: rebuilt one by one, then the overlay area and table are laid out again
     meta = {}
@@ -404,6 +466,9 @@ def main():
                     help="compress only changed files (default), or every file, to test the compressor "
                          "('all' keeps Rare's stream where zlib's would be larger, so everything still fits)")
     ap.add_argument("--report", help="write a JSON report of what changed here")
+    ap.add_argument("--untamper", action="store_true",
+                    help="strip the game's anti-tamper checks and hidden map ids while rebuilding "
+                         "(see bt_untamper.py --list)")
     a = ap.parse_args()
 
     base = bx.load_rom(a.rom)
@@ -415,7 +480,7 @@ def main():
     print("Assets ...")
     rebuild_assets(rom, a.extracted, report, a.recompress)
     print("Code ...")
-    rebuild_code(rom, base, a.extracted, report, a.recompress)
+    rebuild_code(rom, base, a.extracted, report, a.recompress, a.untamper)
     c1, c2 = fix_header_crc(rom)
     if len(rom) != len(base):
         raise AssertionError("ROM size changed")
@@ -428,7 +493,10 @@ def main():
     ast, cst = report["assets"], report["code"]
     print("Changed assets: %d (%s)" % (len(ast["changed"]), ", ".join(
         (c["map"] or c["uid"]) for c in ast["changed"][:8]) + (" ..." if len(ast["changed"]) > 8 else "")))
-    print("Changed code: %d %s" % (len(cst["changed"]), ", ".join(cst["changed"][:8])))
+    for r in report.get("untamper", []):
+        print("Untamper %-24s %s" % (r["check"], r["status"]))
+    print("Changed code: %d %s" % (len(cst["changed"]), ", ".join(cst["changed"][:8]) +
+                                   (" ..." if len(cst["changed"]) > 8 else "")))
     if ast.get("squeezed"):
         print("Freed %(bytes_freed)d bytes by recompressing %(assets)d unchanged assets" % ast["squeezed"])
     if a.recompress == "all":
