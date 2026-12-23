@@ -3,11 +3,15 @@
 bt_extract.py - extract every asset and code block from a Banjo-Tooie (USA) N64 ROM.
 
 Usage:
-    python3 bt_extract.py <rom.z64|.v64|.n64> <output dir> [--no-disasm] [--jobs N]
+    python3 bt_extract.py <rom.z64|.v64|.n64> <output dir> [--no-disasm] [--jobs N] [--setups-only]
 
 What it writes (under <output dir>):
     rom_regions/        header, IPL3, boot build data, any unused tail of the ROM
     assets_raw/         every asset-table entry, decompressed, grouped by type (+ asset_table.json)
+    setups/             every map's setup file (objects, static props, cameras, lights), see bt_setup.py
+        bin/              decrypted, decompressed setup per map  (<map id>_<map name>.bin)
+        json/             the same file decoded, every object with all its fields and offsets
+        index.json        maps with their object counts
     images/             textures and sprites as PNG
         models/           textures embedded in models          (<model uid>_<n>[_<frame>].png)
         model_external/   shared textures that models point to (<asset uid>[_<frame>].png)
@@ -43,6 +47,9 @@ import wave
 import zlib
 from collections import Counter, defaultdict
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bt_setup  # noqa: E402  (map setup files)
+
 try:
     import numpy as np
     from PIL import Image
@@ -64,7 +71,7 @@ CORE1_VRAM, CORE2_VRAM, OVERLAY_VRAM = 0x80012030, 0x800815C0, 0x80800000
 ASSET_TYPE_DIRS = {
     0x04: None, 0x06: "animations_uncompressed", 0x07: "sprites_uncompressed", 0x10: "models",
     0x12: "tables_2048", 0x13: "binary_and_shared_textures", 0x16: "animations", 0x17: "sprites",
-    0x18: "fonts", 0x19: "music_sequences", 0x1A: "text_encrypted",
+    0x18: "fonts", 0x19: "music_sequences", 0x1A: "setups_encrypted",
 }
 RAW_ASSET_TYPES = (0x04, 0x06, 0x07, 0x1A)     # stored without compression
 EXT_TEXTURE_BASE = 0x1EF6                     # models with external textures index from this uid
@@ -681,6 +688,7 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--no-disasm", action="store_true", help="skip MIPS disassembly")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
+    ap.add_argument("--setups-only", action="store_true", help="write only assets_raw/ and setups/")
     a = ap.parse_args()
 
     rom = load_rom(a.rom)
@@ -742,6 +750,16 @@ def main():
     json.dump(table, open(os.path.join(raw_dir, "asset_table.json"), "w"), indent=1)
     counts["asset_table_slots"] = n
     counts["assets"] = dict(type_counts)
+
+    # ---- map setups
+    print("Map setups ...")
+    counts["setups"] = bt_setup.export_setups(assets, out, problems)
+    if a.setups_only:
+        json.dump(report, open(os.path.join(out, "index.json"), "w"), indent=1)
+        write_index_md(out, report)
+        print(json.dumps(counts, indent=1))
+        print("%d problems noted in INDEX.md" % len(problems))
+        return
 
     # ---- images
     print("Images ...")
@@ -965,11 +983,15 @@ def write_index_md(out, rep):
     co = c.get("code", {})
     L += ["| code/bin/ | boot, core1, core2 and %d overlays, decompressed | %d |" % (co.get("overlays", 0), co.get("segments", 0)),
           "| code/asm/ | MIPS disassembly (%s) | %s |" % (co.get("disassembly", "spimdisasm"), co.get("asm_files", 0)),
-          "| rom_regions/ | ROM header, IPL3 boot code, build data | |", ""]
+          "| rom_regions/ | ROM header, IPL3 boot code, build data | |"]
+    se = c.get("setups", {})
+    L += ["| setups/bin/ | map setup files, decrypted and decompressed | %d |" % se.get("maps", 0),
+          "| setups/json/ | the same, decoded: %d objects, %d static props | %d |" % (
+              se.get("objects", 0), se.get("static_props", 0), se.get("maps", 0)), ""]
     L += ["## Not converted to a standard format (raw bytes kept in assets_raw/)", "",
           "- Models (type 0x10): geometry and display lists stay as raw files; only their textures were converted.",
-          "- Animations (0x16, 0x06), 2048-byte tables (0x12) and level setups and other data (0x13 that are not textures).",
-          "- Text (0x1A) is stored encrypted in the ROM; it is kept as stored.", ""]
+          "- Animations (0x16, 0x06), 2048-byte tables (0x12) and other data (0x13 that are not textures).",
+          "- Map setups (0x1A) are kept as stored (encrypted) in assets_raw/setups_encrypted/; setups/ has them decoded.", ""]
     if rep["problems"]:
         L += ["## Problems (%d)" % len(rep["problems"]), ""] + ["- " + p for p in rep["problems"][:400]]
         if len(rep["problems"]) > 400:
