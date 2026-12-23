@@ -1,6 +1,7 @@
 # Banjo-Tooie extractor
 
 `bt_extract.py` takes a Banjo-Tooie (USA) ROM and writes out every asset and code block, decompressed.
+`bt_rebuild.py` packs an extracted (and edited) folder back into a working z64.
 
 ```
 python3 -m pip install -r requirements.txt
@@ -66,6 +67,55 @@ Each map's setup is asset slot `0x955 + map id` (type 0x1A; these were listed as
 
 Totals on the USA ROM: 235 maps, 16,000 objects (7,093 actors), 159 static props, 4,048 camera nodes, 1,709 lights.
 Object type and map names come from the decompilation's `props.h` and `maps.h` (`bt_names.py`).
+
+## Rebuilding a ROM (`bt_rebuild.py`)
+
+`bt_rebuild.py` puts an extracted folder back into a working z64, using the base ROM for everything it doesn't rebuild.
+
+```
+python3 bt_extract.py path/to/banjo_tooie_us.z64 extracted --no-disasm
+# edit extracted/setups/json/<map>.json (move an object, change a type id, ...)
+python3 bt_rebuild.py path/to/banjo_tooie_us.z64 extracted rebuilt.z64 --report report.json
+```
+
+It reads back, in this order of preference:
+
+| What | From |
+|---|---|
+| map setups | `setups/json/<map>.json`, else `setups/bin/<map>.bin` (JSON wins when both exist) |
+| other assets | `assets_raw/<type>/<uid>.bin` |
+| code | `code/bin/boot.bin`, `core1_text.bin`, `core1_data.bin`, `core2_text.bin`, `core2_data.bin`, `code/bin/overlays/*.bin` |
+
+PNG, WAV and MIDI files are one-way conversions and are not read back; the sound bank, ROM header and IPL3 come from the base ROM.
+
+- Anything identical to the base ROM keeps the base ROM's stored bytes, so a rebuild of an untouched extraction gives
+  back the original ROM byte for byte (SHA-1 af1a89e1…). The run takes about 2 seconds.
+- Changed files are compressed again as a Rare zip (u16 size/16, raw deflate with zlib level 9, memory level 9, which
+  reproduces Rare's own stream for 92% of the assets), padded to 8 bytes with 0xAA, and setups are XORed with their map
+  key again. The asset table offsets are rewritten and the header checksum (CIC-NUS-6105, 0x1000–0x101000) is fixed.
+- Changed overlays are un-relocated, their relocation XOR and header CRC obfuscation is put back, and the overlay table
+  is rewritten; they may grow into the ~110 KB of free space at the end of the ROM. core1 and core2 must still fit their
+  original ROM ranges, and overlay section sizes can't change yet.
+- **Space**: the asset area ends where the sound bank starts (0x1A14580), with 12 bytes to spare. When edited assets need
+  more, unchanged assets whose zlib stream is smaller than Rare's are recompressed to free up to about 2 KB. Moving
+  objects in a setup normally changes its compressed size by a few bytes at most.
+- `--recompress all` compresses every asset and code file again (keeping Rare's stream where zlib's would be larger),
+  to test the compressor.
+- zopfli and similar stronger deflate encoders are deliberately not used: in testing, the game crashed when its largest
+  assets were packed with zopfli.
+
+### What was tested (mupen64plus 2.5.9, HLE RSP, Rice video, run headless)
+
+- Untouched extraction: byte-identical ROM.
+- `--recompress all` (9,782 assets, core1 and all 851 overlays recompressed; 28 MB of the ROM moves): re-extracting it
+  gives exactly the same files, and the boot, title screen and attract demo screenshots match the original ROM's.
+- One object moved in the title-screen map's setup (`18B_CS_STARTUP_INTRO`, object 83): the title screen shows it
+  moved, and the attract demo afterwards is unchanged. The attract demo itself does not read setup files.
+- A Jiggy moved in Mayahem Temple: re-extracting the rebuilt ROM shows the new position and every other setup unchanged.
+  It was not checked in gameplay, since the emulator run has no controller input.
+
+Mupen64plus finds a game's settings by its MD5, so a rebuilt ROM needs Banjo-Tooie's line from `mupen64plus.ini`
+(`SaveType=Eeprom 16KB`) copied under its new MD5, or it crashes at boot. Other emulators may need the same.
 
 ## Not converted (kept as raw bytes)
 
