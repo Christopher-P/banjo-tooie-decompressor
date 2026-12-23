@@ -1,0 +1,12 @@
+# Never commit game data: ROMs, extracted output, archives
+*.z64
+*.n64
+*.v64
+*.rom
+rom/
+baserom*
+extracted/
+extracted*/
+*.zip
+__pycache__/
+*.pyc
