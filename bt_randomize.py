@@ -57,6 +57,9 @@ WORLD_ORDER = [0x10, 0x0F, 0x12, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19]
 ITEM_LEVELS = set(LEVEL_NAMES) - {0x19}          # gccollectDll returns -1 (spawns nothing) in CK
 # gcsectionDll map flags that mark mini-games, races, bosses, lobbies of first-person games, cutscenes
 EXCLUDED_MAP_FLAGS = 0x0008 | 0x0010 | 0x0800 | 0x1000 | 0x2000 | 0x8000
+# Maps whose items stay put whatever their flags say. Pawno's Emporium sells what stands on its shelves, and the map
+# hangs while loading once other items are put there.
+EXCLUDED_MAPS = {0x0EE: "Pawno's shop: the items on his shelves are his wares"}
 
 # setup type name -> (item kind, CollectableId used by the game's tables)
 ITEM_TYPES = {"JIGGY_SPAWN": ("jiggy", 1), "JINJO_SPAWN": ("jinjo", 0), "EMPTY_HONEYCOMB_SPAWN": ("honeycomb", 2),
@@ -174,8 +177,14 @@ def catalog(setups, gt, kinds):
         why = None
         if s["kind"] not in kinds and s["kind"] in ITEM_KINDS:
             why = "kind not selected"
+        elif s["cid"] == 3:
+            # A Glowbo given another number hangs the map while it loads (Mayahem Temple, Mumbo's Skull, Pawno's
+            # Emporium, Witchyworld), even on another Glowbo's spot in the same world, so they stay put for now.
+            why = "a moved Glowbo hangs the map's load"
         elif s["level"] not in ITEM_LEVELS:
             why = "map is not in a world that spawns collectibles"
+        elif s["map"] in EXCLUDED_MAPS:
+            why = EXCLUDED_MAPS[s["map"]]
         elif s["flags"] & EXCLUDED_MAP_FLAGS:
             why = "mini-game, race, boss or cutscene map"
         elif s["cid"] != 6 and not 1 <= s["num"] <= ITEM_COUNTS[s["cid"]]:

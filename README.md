@@ -188,7 +188,7 @@ give the same output. Next to the ROM it writes `randomized.spoiler.txt` (what i
 
 | Option | Effect |
 |---|---|
-| `--items jiggy,jinjo,...` | item kinds to shuffle: `jiggy`, `jinjo`, `honeycomb`, `glowbo`, `cheato`, `note`, `clef`, `doubloon` (default all) |
+| `--items jiggy,jinjo,...` | item kinds to shuffle: `jiggy`, `jinjo`, `honeycomb`, `glowbo` (accepted, but Glowbos stay put; see below), `cheato`, `note`, `clef`, `doubloon` (default all) |
 | `--within-world` | every item stays inside its own world |
 | `--no-moves` | leave Jamjars' silos where they are |
 | `--no-characters` | leave Cheato and Honey B where they are |
@@ -196,11 +196,17 @@ give the same output. Next to the ROM it writes `randomized.spoiler.txt` (what i
 
 ### What is shuffled
 
-- **300 key items** that the map setups place directly: 29 Jiggies, 39 Jinjos, 21 empty honeycombs, 17 Glowbos,
-  16 Cheato pages, 144 note nests, 9 treble clefs and 25 doubloons. Every one of these spots gets one of these items,
+- **279 key items** that the map setups place directly: 28 Jiggies, 39 Jinjos, 21 empty honeycombs,
+  16 Cheato pages, 141 note nests, 9 treble clefs and 25 doubloons. Every one of these spots gets one of these items,
   of any kind. Each item keeps its own number (the id in its setup object), so collecting it sets the same flag as
   before and the pause-menu totals, the HUD, Jinjo colours and the rewards that count items all keep working; the
   totals follow the item, not the map.
+- **Glowbos stay where they are.** A Glowbo that carries another Glowbo's number hangs the map while it loads (the
+  screen stays black): this happened in Mayahem Temple, Mumbo's Skull, Pawno's Emporium and Witchyworld, even with a
+  Glowbo from the same world on another Glowbo's own spot. `--items glowbo` is still accepted, but the 17 Glowbos are
+  listed under "Left in place" in the spoiler log.
+- **Pawno's Emporium keeps its items.** What stands on Pawno's shelves is what he sells; with other items put there
+  the shop hangs while loading, so its items stay and nothing else is put there.
 - **Notes and treble clefs stay in their own world** (they can land in any of its maps, on any item spot). The game
   numbers notes per world: each world has exactly 16 nest numbers and one clef number, and a nest's flag is worked out
   from the world it is in, so a nest carried to another world would share a flag with one of that world's own nests.
@@ -261,9 +267,13 @@ first megabyte is byte-identical to the original.
 mupen64plus 2.5.9, run headless with a small scripted front end (controller input, screenshots, and RAM writes to
 move Banjo), played from power-on through the intro into Spiral Mountain.
 
-- **Seed 1** (`--seed 1`, all options): 300 items, 24 silos and both characters moved, 69 maps changed. Re-extracting
-  the ROM gives every item at the spot the spoiler log names (300 of 300), every map keeps its node ids, and building
-  it again gives the same ROM byte for byte. 13 more seeds, `--within-world` and a reduced run all build with the
+- **Every changed map loads** (seed 1, all options: 279 items, 24 silos and both characters moved, 67 maps changed).
+  Each changed map was loaded in the emulator by sending Banjo from Spiral Mountain into it through the game's own map
+  change, and all 67 reached the map with Banjo standing in it. The earlier version (Glowbos shuffled) hung on a black
+  screen in Mayahem Temple, Mumbo's Skull, Pawno's Emporium and Witchyworld; see "Glowbos stay where they are".
+- **Seed 1, earlier version** (300 items with Glowbos and Pawno's items): re-extracting the ROM gives every item at
+  the spot the spoiler log names (300 of 300), every map keeps its node ids, and building it again gives the same ROM
+  byte for byte. 13 more seeds, `--within-world` and a reduced run all build with the
   original header checksum.
   - It boots and plays through the intro into Spiral Mountain.
   - Jiggy 39 (normally in Pawno's shop in Jolly Roger's Lagoon) is in Spiral Mountain at the spot of Spiral
@@ -281,9 +291,9 @@ move Banjo), played from power-on through the intro into Spiral Mountain.
 - **Honey B right where Banjo first lands in Spiral Mountain** (test ROM): the game switches from the opening scene with
   Bottles to a Klungo scene that keeps repeating. Her greeting seems to clash with that opening scene. The randomizer
   only ever puts her in Cheato's spot outside Gruntilda's Lair, which works (above).
-- Not played: anything past the start of the game. Items in other worlds, the 23 other silo spots, Cheato inside the
-  Honey B hive, buying a move from a moved silo, and whole-game beatability were not tested in the emulator; the
-  harness reaches only Spiral Mountain and Gruntilda's Lair entrance in reasonable time.
+- Not played: walking through the worlds and collecting items there, the 23 other silo spots, Cheato inside the
+  Honey B hive, buying a move from a moved silo, and whole-game beatability. The load test only checks that each map
+  loads; it does not walk to the moved items.
 - Found while testing: setup objects carry a map-local node id; an object moved to another map with its own node id
   can clash with an object already there. Moved items and characters now take the node id of the spot they land on.
 
