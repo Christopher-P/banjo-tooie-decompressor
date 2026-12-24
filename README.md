@@ -270,6 +270,11 @@ move Banjo), played from power-on through the intro into Spiral Mountain.
     Mountain's Jinjo; Banjo collects it there, the Jiggy dance plays and the HUD shows 1 Jiggy.
   - Walking into Gruntilda's Lair entrance, Honey B is standing where Cheato normally is, and talks when Banjo goes up to
     her (her dialogue camera works there).
+- **Save type**: with the emulator left to choose the save type from its own game list (as most emulators do), a
+  ROM from the first version of this script got a 4 Kbit EEPROM and showed "No controller" on the title screen;
+  seed 1 from this version keeps the original checksum, gets its 16 Kbit EEPROM and shows "Press Start". Played that
+  way with every changed map packed by zopfli, it goes through the intro into Spiral Mountain, the moved Jiggy is
+  collected and Honey B talks outside Gruntilda's Lair, so the game reads zopfli-packed maps fine.
 - **A Mayahem Temple silo in Spiral Mountain** (test ROM with one MT Jamjars object added next to Banjo's start): the
   silo stands there, the HUD shows its cost (25 notes), Jamjars pops out and talks ("Pah", not enough notes).
 - **Cheato in Spiral Mountain** (test ROM): he appears and flies about as usual, and the intro carries on.
