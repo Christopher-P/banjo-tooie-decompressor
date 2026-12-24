@@ -2,6 +2,8 @@
 
 `bt_extract.py` takes a Banjo-Tooie (USA) ROM and writes out every asset and code block, decompressed.
 `bt_rebuild.py` packs an extracted (and edited) folder back into a working z64.
+`bt_randomize.py` shuffles the key items, Jamjars' move silos and two characters from a seed (see
+[Randomizer](#randomizer-bt_randomizepy)).
 
 ```
 python3 -m pip install -r requirements.txt
@@ -249,7 +251,29 @@ compressed again by `bt_rebuild.py`; the extra bytes come from recompressing a f
 
 ### What was tested
 
-TESTRESULTS
+mupen64plus 2.5.9, run headless with a small scripted front end (controller input, screenshots, and RAM writes to
+move Banjo), played from power-on through the intro into Spiral Mountain.
+
+- **Seed 1** (`--seed 1`, all options): 300 items, 24 silos and both characters moved, 69 maps changed. Re-extracting
+  the ROM gives every item at the spot the spoiler log names (300 of 300), every map keeps its node ids, and building
+  it again gives the same ROM byte for byte. 13 more seeds, `--within-world` and a reduced run all build (4 to 28
+  bytes spare in the asset area after the squeeze; up to about 2 KB can be freed that way).
+  - It boots and plays through the intro into Spiral Mountain.
+  - Jiggy 39 (normally in Pawno's shop in Jolly Roger's Lagoon) is in Spiral Mountain at the spot of Spiral
+    Mountain's Jinjo; Banjo collects it there, the Jiggy dance plays and the HUD shows 1 Jiggy.
+  - Walking into Gruntilda's Lair entrance, Honey B is standing where Cheato normally is, and talks when Banjo goes up to
+    her (her dialogue camera works there).
+- **A Mayahem Temple silo in Spiral Mountain** (test ROM with one MT Jamjars object added next to Banjo's start): the
+  silo stands there, the HUD shows its cost (25 notes), Jamjars pops out and talks ("Pah", not enough notes).
+- **Cheato in Spiral Mountain** (test ROM): he appears and flies about as usual, and the intro carries on.
+- **Honey B right where Banjo first lands in Spiral Mountain** (test ROM): the game switches from the opening scene with
+  Bottles to a Klungo scene that keeps repeating. Her greeting seems to clash with that opening scene. The randomizer
+  only ever puts her in Cheato's spot outside Gruntilda's Lair, which works (above).
+- Not played: anything past the start of the game. Items in other worlds, the 23 other silo spots, Cheato inside the
+  Honey B hive, buying a move from a moved silo, and whole-game beatability were not tested in the emulator; the
+  harness reaches only Spiral Mountain and Gruntilda's Lair entrance in reasonable time.
+- Found while testing: setup objects carry a map-local node id; an object moved to another map with its own node id
+  can clash with an object already there. Moved items and characters now take the node id of the spot they land on.
 
 ## Not converted (kept as raw bytes)
 
