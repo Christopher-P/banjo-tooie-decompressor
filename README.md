@@ -2,6 +2,8 @@
 
 `bt_extract.py` takes a Banjo-Tooie (USA) ROM and writes out every asset and code block, decompressed.
 `bt_rebuild.py` packs an extracted (and edited) folder back into a working z64.
+`bt_randomize.py` shuffles the key items, Jamjars' move silos and two characters from a seed (see
+[Randomizer](#randomizer-bt_randomizepy)).
 
 ```
 python3 -m pip install -r requirements.txt
@@ -170,6 +172,108 @@ It works on the USA ROM; on any other code a patch reports "skipped" and `bt_reb
 - Not played through: the checksum freeze, the map setup skip, the EEPROM read and the hidden map ids. The patched
   code for them was checked by disassembly, and the decoded map ids match the decompilation's names for every silo,
   station, warp pad and Jiggywiggy challenge.
+
+## Randomizer (`bt_randomize.py`)
+
+`bt_randomize.py` shuffles the game's key items, Jamjars' move silos and two characters, from a seed, and writes a
+playable ROM (with the `bt_untamper.py` patches built in) and a spoiler log.
+
+```
+python3 bt_randomize.py path/to/banjo_tooie_us.z64 randomized.z64 --seed 1234
+```
+
+It works straight from the ROM (no extraction needed) and takes a few seconds. The same ROM, seed and options always
+give the same output. Next to the ROM it writes `randomized.spoiler.txt` (what is where, sorted by map) and
+`randomized.spoiler.json`; `--spoiler PATH` puts them elsewhere. Run it without `--seed` for a random seed (printed).
+
+| Option | Effect |
+|---|---|
+| `--items jiggy,jinjo,...` | item kinds to shuffle: `jiggy`, `jinjo`, `honeycomb`, `glowbo`, `cheato`, `note`, `clef`, `doubloon` (default all) |
+| `--within-world` | every item stays inside its own world |
+| `--no-moves` | leave Jamjars' silos where they are |
+| `--no-characters` | leave Cheato and Honey B where they are |
+| `--no-logic` | skip the Jiggy-cost check below |
+
+### What is shuffled
+
+- **300 key items** that the map setups place directly: 29 Jiggies, 39 Jinjos, 21 empty honeycombs, 17 Glowbos,
+  16 Cheato pages, 144 note nests, 9 treble clefs and 25 doubloons. Every one of these spots gets one of these items,
+  of any kind. Each item keeps its own number (the id in its setup object), so collecting it sets the same flag as
+  before and the pause-menu totals, the HUD, Jinjo colours and the rewards that count items all keep working; the
+  totals follow the item, not the map.
+- **Notes and treble clefs stay in their own world** (they can land in any of its maps, on any item spot). The game
+  numbers notes per world: each world has exactly 16 nest numbers and one clef number, and a nest's flag is worked out
+  from the world it is in, so a nest carried to another world would share a flag with one of that world's own nests.
+  Every world keeps its 100 notes, so Jamjars' note costs are unchanged.
+- **Moves**: the 24 Jamjars silos swap places across all worlds. Each silo's Jamjars (who he is and which of his
+  world's moves he teaches) moves to another silo's spot and faces the way that spot faces.
+- **Characters**: Cheato and Honey B swap places (Cheato in the Honey B hive, Honey B outside Gruntilda's Lair). Their
+  code doesn't check which map they are in and their dialogue camera follows them, so they work anywhere.
+- **Logic (light)**: the shuffle is redrawn, from the same seed, until every world's Jiggywiggy cost (1, 4, 8, 14,
+  20, 28, 36, 45, 55, read from the ROM) can be paid with the Jiggies that are in Isle o' Hags, Spiral Mountain and
+  the worlds opened before it. It does not check which moves or transformations a spot needs, so a seed can still put
+  something where it can't be reached yet. A full dependency graph (every spot's required moves, transformations and
+  events) was not built: it needs a hand-made list of requirements for each of the ~300 spots.
+
+### What stays in place, and why
+
+The spoiler log lists every item left in place with its reason.
+
+- **Items that appear after an event** (39 in the setups: 27 Jiggies, which are rewards from characters, bosses,
+  mini-games and puzzles; 4 Cheato pages, a honeycomb, 3 doubloons and the 4 Big Top tickets), and the items that
+  exist only in code (Jingaling's first Jiggy and others). The game spawns these from the event's own code, at a position it keeps in a per-world
+  table, so moving their setup object doesn't move the item. Shuffling them needs code patches to the reward calls.
+- **Items in mini-game, race, boss, lobby and cutscene maps** (26: 15 Jiggies, 6 Jinjos, 5 Cheato pages), and items that are placed in two maps at once (a
+  world map and its race copy, 8). No item is moved into those maps either.
+- **Cauldron Keep and cutscene maps** never receive items: the game doesn't run the collectible spawner there.
+- **Other characters.** Their code is tied to their own map or to their quest:
+
+| Character | Why it stays |
+|---|---|
+| Mumbo, Humba Wumba | check which map they are in (Mumbo's payment flag, Humba's transformation) and look for props in their own hut |
+| Chuffy | checks the station map; his cab, doors and the train route are map objects |
+| Jolly Roger, Klungo, Sabreman, Mr. Ice Cube, the Mayan stone heads | check the map id |
+| Heggy, Captain Blubber, Pawno, Loggo, Dippy, Mrs. Ice Cube, Evil Mumbo | look up nearby props (egg points, spawn points) in their own map |
+| King Jingaling, Bottles and family, Jinjo families | cutscene and quest characters, placed in two map versions or counted per house |
+| Boggy and his kids, Tiptup and his choir, Oogle Boogles, Terry and babies, Canary Mary, bosses | quest groups whose members, paths and props belong together in one map |
+
+These lists come from the JiggyIndustries decompilation; Jamjars' own code isn't decompiled yet.
+
+### How it works
+
+The script reads the collectible tables in core2 (world and spawn flag of every Jiggy, Jinjo, honeycomb, Glowbo,
+Cheato page and note, the doubloon and ticket spawn slots), the map-to-world table and map flags in `gcsectionDll`,
+the code-only item list in `gccollectDll` and the Jiggywiggy costs in `sujiggy`, all from the ROM. An item can go
+anywhere because `bt_untamper.py` removes the check that ties each item to its world. Each item spot keeps its setup
+record and position; only the item in it changes, so no map's object count or cube grid changes. Moved setups are
+compressed again by `bt_rebuild.py`; the extra bytes come from recompressing a few unchanged assets more tightly
+(`bt_rebuild.py` now does that from the ROM itself, without an extracted folder).
+
+### What was tested
+
+mupen64plus 2.5.9, run headless with a small scripted front end (controller input, screenshots, and RAM writes to
+move Banjo), played from power-on through the intro into Spiral Mountain.
+
+- **Seed 1** (`--seed 1`, all options): 300 items, 24 silos and both characters moved, 69 maps changed. Re-extracting
+  the ROM gives every item at the spot the spoiler log names (300 of 300), every map keeps its node ids, and building
+  it again gives the same ROM byte for byte. 13 more seeds, `--within-world` and a reduced run all build (4 to 28
+  bytes spare in the asset area after the squeeze; up to about 2 KB can be freed that way).
+  - It boots and plays through the intro into Spiral Mountain.
+  - Jiggy 39 (normally in Pawno's shop in Jolly Roger's Lagoon) is in Spiral Mountain at the spot of Spiral
+    Mountain's Jinjo; Banjo collects it there, the Jiggy dance plays and the HUD shows 1 Jiggy.
+  - Walking into Gruntilda's Lair entrance, Honey B is standing where Cheato normally is, and talks when Banjo goes up to
+    her (her dialogue camera works there).
+- **A Mayahem Temple silo in Spiral Mountain** (test ROM with one MT Jamjars object added next to Banjo's start): the
+  silo stands there, the HUD shows its cost (25 notes), Jamjars pops out and talks ("Pah", not enough notes).
+- **Cheato in Spiral Mountain** (test ROM): he appears and flies about as usual, and the intro carries on.
+- **Honey B right where Banjo first lands in Spiral Mountain** (test ROM): the game switches from the opening scene with
+  Bottles to a Klungo scene that keeps repeating. Her greeting seems to clash with that opening scene. The randomizer
+  only ever puts her in Cheato's spot outside Gruntilda's Lair, which works (above).
+- Not played: anything past the start of the game. Items in other worlds, the 23 other silo spots, Cheato inside the
+  Honey B hive, buying a move from a moved silo, and whole-game beatability were not tested in the emulator; the
+  harness reaches only Spiral Mountain and Gruntilda's Lair entrance in reasonable time.
+- Found while testing: setup objects carry a map-local node id; an object moved to another map with its own node id
+  can clash with an object already there. Moved items and characters now take the node id of the spot they land on.
 
 ## Not converted (kept as raw bytes)
 

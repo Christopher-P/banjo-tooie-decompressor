@@ -282,10 +282,11 @@ def free_asset_space(out, used, budget, stats):
     for i, e in enumerate(out):
         if used <= budget:
             break
-        if (not e["stored"] or e["changed"] or e["data"] is None or e["type"] in bx.RAW_ASSET_TYPES
+        if (not e["stored"] or e["changed"] or e["type"] in bx.RAW_ASSET_TYPES
                 or (e["type"] == 0x1A and setup_map_id(i) is not None)):
             continue
-        new = encode_asset(i, e["type"], e["data"])
+        data = e["data"] if e["data"] is not None else decode_stored(i, e["type"], e["stored"])[0]
+        new = encode_asset(i, e["type"], data)
         if len(new) < len(e["stored"]):
             used -= len(e["stored"]) - len(new)
             squeezed["bytes_freed"] += len(e["stored"]) - len(new)
