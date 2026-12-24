@@ -245,9 +245,16 @@ The script reads the collectible tables in core2 (world and spawn flag of every 
 Cheato page and note, the doubloon and ticket spawn slots), the map-to-world table and map flags in `gcsectionDll`,
 the code-only item list in `gccollectDll` and the Jiggywiggy costs in `sujiggy`, all from the ROM. An item can go
 anywhere because `bt_untamper.py` removes the check that ties each item to its world. Each item spot keeps its setup
-record and position; only the item in it changes, so no map's object count or cube grid changes. Moved setups are
-compressed again by `bt_rebuild.py`; the extra bytes come from recompressing a few unchanged assets more tightly
-(`bt_rebuild.py` now does that from the ROM itself, without an extracted folder).
+record and position; only the item in it changes, so no map's object count or cube grid changes.
+
+Each changed setup is written back into exactly the ROM space its original took, so no asset moves and the asset
+table stays as it was. That matters because the table lies in the first megabyte of the ROM, which the header
+checksum covers, and emulators look the game up by that checksum to give it its 16 Kbit EEPROM. With an unknown
+checksum they fall back to a 4 Kbit EEPROM, and Banjo-Tooie then shows "No controller" on the title screen (the game
+reads a too-small EEPROM as a missing controller). A setup is packed with zlib when that fits its space, and with
+zopfli (about 3% smaller) when it doesn't, which is about 15 maps a seed; zopfli is needed for that
+(`python3 -m pip install zopfli`). The randomized ROM keeps the original header checksum (C2E9AA9A 475D70AA) and its
+first megabyte is byte-identical to the original.
 
 ### What was tested
 
@@ -256,8 +263,8 @@ move Banjo), played from power-on through the intro into Spiral Mountain.
 
 - **Seed 1** (`--seed 1`, all options): 300 items, 24 silos and both characters moved, 69 maps changed. Re-extracting
   the ROM gives every item at the spot the spoiler log names (300 of 300), every map keeps its node ids, and building
-  it again gives the same ROM byte for byte. 13 more seeds, `--within-world` and a reduced run all build (4 to 28
-  bytes spare in the asset area after the squeeze; up to about 2 KB can be freed that way).
+  it again gives the same ROM byte for byte. 13 more seeds, `--within-world` and a reduced run all build with the
+  original header checksum.
   - It boots and plays through the intro into Spiral Mountain.
   - Jiggy 39 (normally in Pawno's shop in Jolly Roger's Lagoon) is in Spiral Mountain at the spot of Spiral
     Mountain's Jinjo; Banjo collects it there, the Jiggy dance plays and the HUD shows 1 Jiggy.
