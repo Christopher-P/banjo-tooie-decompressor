@@ -42,6 +42,7 @@ import random
 import shutil
 import struct
 import tempfile
+import zlib
 
 import bt_extract as bx
 import bt_rebuild
@@ -292,15 +293,50 @@ def code_inputs(rom):
     return overlays, files, meta
 
 
+FORCE_ZOPFLI = False      # testing aid: pack every changed map with zopfli
+
+
+def zopfli_rarezip(data):
+    """A Rare zip whose deflate stream comes from zopfli (about 3% smaller than zlib's)."""
+    try:
+        import zopfli.zopfli
+    except ImportError:
+        raise SystemExit("A changed map needs a few bytes more than its original space with zlib. Install zopfli "
+                         "(python3 -m pip install zopfli) so it can be packed tighter, or try another seed.")
+    raw = zopfli.zopfli.compress(bytes(data), numiterations=15)[2:-4]   # strip the zlib header and Adler-32
+    if zlib.decompress(raw, -15) != bytes(data):
+        raise AssertionError("zopfli stream does not inflate back")
+    return struct.pack(">H", (len(data) + 15) // 16) + raw
+
+
+def write_setups_in_place(rom, setups, changed_maps, report):
+    """Write each changed map setup into the exact ROM space its original took, so no asset moves, the asset
+    table stays as it is and the header checksum (over the first megabyte, which holds the table) doesn't change.
+    Emulators look the game up by that checksum to pick its 16 Kbit EEPROM; with an unknown checksum they offer
+    a smaller one and the game shows "No controller"."""
+    _, base, slots = bt_rebuild.read_asset_table(rom)
+    offs = struct.unpack_from(">%dI" % len(slots), rom, bx.ASSET_TABLE + 8)
+    st = report.setdefault("setups", {"written": 0, "zopfli": [], "bytes_spare": 0})
+    for mid in changed_maps:
+        slot = bt_setup.SETUP_ASSET_BASE + mid
+        room = len(slots[slot]["stored"])
+        data = bt_setup.build_setup(setups[mid])
+        z = None if FORCE_ZOPFLI else bt_rebuild.rarezip_fit(data, room)
+        if z is None or len(z) > room:
+            z = zopfli_rarezip(data)
+            st["zopfli"].append(bt_setup.map_label(mid))
+        if len(z) > room:
+            raise SystemExit("%s needs %d bytes but its space holds %d; try another seed"
+                             % (bt_setup.map_label(mid), len(z), room))
+        at = base + (offs[slot] >> 8) * 4
+        rom[at:at + room] = bt_setup.xor_setup(z, mid) + bt_rebuild.ASSET_PAD * (room - len(z))
+        st["written"] += 1
+        st["bytes_spare"] += room - len(z)
+
+
 def build_rom(base, setups, changed_maps, code_files, meta, untamper=True):
     tmp = tempfile.mkdtemp(prefix="bt_randomize_")
     try:
-        os.makedirs(os.path.join(tmp, "assets_raw"))
-        json.dump([], open(os.path.join(tmp, "assets_raw", "asset_table.json"), "w"))
-        jd = os.path.join(tmp, "setups", "json")
-        os.makedirs(jd)
-        for mid in changed_maps:
-            json.dump(setups[mid], open(os.path.join(jd, bt_setup.map_label(mid) + ".json"), "w"))
         bd = os.path.join(tmp, "code", "bin", "overlays")
         os.makedirs(bd)
         for rel, b in code_files.items():
@@ -308,9 +344,11 @@ def build_rom(base, setups, changed_maps, code_files, meta, untamper=True):
         json.dump(meta, open(os.path.join(tmp, "code", "overlays.json"), "w"))
         rom = bytearray(base)
         report = {}
-        bt_rebuild.rebuild_assets(rom, tmp, report)
+        write_setups_in_place(rom, setups, changed_maps, report)
         bt_rebuild.rebuild_code(rom, base, tmp, report, untamper=untamper)
-        bt_rebuild.fix_header_crc(rom)
+        crc = bt_rebuild.fix_header_crc(rom)
+        if bytes(rom[0x10:0x18]) != bytes(base[0x10:0x18]):
+            raise AssertionError("the header checksum changed (%08X %08X)" % crc)
         return rom, report
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -406,8 +444,9 @@ def main():
     rom, report = build_rom(base, setups, sorted(changed), code_files, meta)
     open(a.out, "wb").write(rom)
     spoiler["out_sha1"] = hashlib.sha1(rom).hexdigest()
-    ast = report["assets"]
-    print("Asset area: %d of %d bytes used, %d spare" % (ast["used_bytes"], ast["area_bytes"], ast["spare_bytes"]))
+    st = report["setups"]
+    print("Wrote %d maps into their original space (%d with zopfli); header checksum unchanged, so emulators "
+          "still recognise the game" % (st["written"], len(st["zopfli"])))
 
     sp = a.spoiler or os.path.splitext(a.out)[0] + ".spoiler"
     json.dump(spoiler, open(sp + ".json", "w"), indent=1)
